@@ -77,6 +77,8 @@ select = [
     "I",
     # flake8-logging-format
     "G",
+    # pylint: logging call has fewer arguments than format placeholders
+    "PLE1206",
 ]
 ignore = [
     # star imports

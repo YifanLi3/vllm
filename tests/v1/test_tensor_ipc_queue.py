@@ -4,6 +4,7 @@
 """Tests for tensor IPC queue functionality."""
 
 import contextlib
+import logging
 import multiprocessing as mp
 from dataclasses import dataclass
 from multiprocessing.synchronize import Barrier as BarrierType
@@ -273,6 +274,36 @@ def test_decoder_buffer_management():
     sender = receiver._tensor_buffers[sender_id]
     tensors = sender.tensors.get(message_id, {})
     assert 0 not in tensors
+
+
+def test_stale_tensor_discard_reports_count(caplog_vllm):
+    """Advancing past buffered messages logs how many tensors were dropped."""
+    receiver = TensorIpcReceiver(torch_mp.Queue())
+
+    sender_id = "stale_sender"
+    wanted = torch.randn(2, 3)
+
+    # Buffer two tensors for an older message so that requesting a newer one
+    # triggers the stale-tensor cleanup branch.
+    sender = receiver._tensor_buffers[sender_id]
+    sender.current_message_id = 0
+    sender.tensors = {
+        1: {0: torch.randn(1, 1), 1: torch.randn(1, 1)},
+        2: {0: wanted},
+    }
+
+    caplog_vllm.set_level(logging.WARNING, logger="vllm.v1.engine.tensor_ipc")
+    result = receiver(
+        "float32",
+        wanted.shape,
+        {"sender_id": sender_id, "message_id": 2, "tensor_id": 0},
+    )
+
+    assert torch.equal(result, wanted)
+    assert 1 not in sender.tensors
+    assert "Discarding 2 stale tensors from sender stale_sender" in [
+        record.getMessage() for record in caplog_vllm.records
+    ]
 
 
 def api_server_worker(
